@@ -1,0 +1,20 @@
+# Everything made from the arcade game stays on your own machine
+build/
+output/
+play/
+*.zip
+*.7z
+*.bin
+*.32x
+*.wav
+*.npz
+*.npy
+*.pkl
+*.png
+
+__pycache__/
+*.pyc
+*.o
+*.elf
+Thumbs.db
+.DS_Store
