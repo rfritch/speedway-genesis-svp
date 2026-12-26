@@ -1,4 +1,4 @@
-"""The program that runs on the SVP chip: unpacked backdrop, the track as flat polygons, then the other cars.
+"""The program that runs on the SVP chip: a piece of the sky, scenery pictures between the polygons, the track as flat polygons, then the other cars.
 
 Picture memory: 256 x 176 at 4 bits, in cells of 8 x 16 pixels (two words per row), which the Genesis can use as tiles.
 A polygon goes: corners -> left edge of every row in memory bank 0, right edge in bank 1 -> rows of 4-pixel words.
@@ -9,21 +9,26 @@ from pathlib import Path
 import numpy as np
 from sspasm import assemble
 
-W, H, HOR, BGROWS, BGPAIRS = 256, 176, 60, 68, 37
+W, H, HOR, BGROWS, SKYSTEP = 256, 176, 60, 68, 188     # words from one row of the sky to the next
 ISIZE, OVER = 0x3F0, 224                    # the last words of the internal memory belong to the boot program
 IMAGE = 0x4C00                              # ROM: what stays in internal memory; OVA, OVC, OVB: the three loads for its start
-OVA, OVC, OVB = IMAGE - 3 * OVER, IMAGE - 2 * OVER, IMAGE - OVER
+OVA, OVC, OVB, OVD = IMAGE - 3 * OVER, IMAGE - 2 * OVER, IMAGE - OVER, IMAGE - 4 * OVER
+TEXHI, TEXSTEP = 0x802, 1088               # textures: 64 x 64 pixels at 0x40000 in the cartridge, each four times, shifted by a pixel
 JOB, DONE, SPR, PAR, VTX = 0xF000, 0xF001, 0xF010, 0x6000, 0x7000
 BUF = (0x0000, 0x3000)                      # word addresses of the two pictures
+LEVTAB, SCR = 0xA000, 0x9000                # cartridge: size step for a distance (then the table of pictures); memory: pictures ready to draw
 NEAR = 34                                   # a corner takes eight words: screen x, y, then z, x, y seen from the camera
 
 R0 = dict(VX=180, IDX=188, CAM=197, MAT=200, MN=209, MX=210, XL=211, XR=212, EX0=213, EY0=214, EDX=215, EDY=216, NP=217, NVT=218,
           BUFN=219, NODEL=220, NODEH=221, CBL=222, CBH=223, BGL=224, BGH=225, SHIFT=226, ODD=227, GND=228, VHI=229,     # as the Genesis sends them
           CNT=230, DD=231, PX=232, PY=233, PZ=234, LX=235, LY=236, PTR=237, COLA=238, COLB=239, T=240, C128=241, YSH=242, ROWGO=243, LIST=244,
           # one car, as the Genesis sends it (these share the space of the polygon variables)
-          SL=180, SH=181, SW=182, SROWS=183, SPTR=184, SOFF=185, SPRIME=186, SENTRY=187, SROUND=188, SEXIT=189, SLIST=190, SY=191, SMASK=192)
-NPAR, NCAR = 11, 13
-R1 = dict(VY=180, DV=188, CZ=192, CX=197, CY=202, ZC=208, XC=209, YC=210, LISTR=211, LISTL=223, LISTC=235)
+          SL=180, SH=181, SW=182, SROWS=183, SPTR=184, SOFF=185, SPRIME=186, SENTRY=187, SROUND=188, SEXIT=189, SLIST=190, SY=191, SMASK=192,
+          # one scenery picture; the camera's place is not needed any more by then
+          QN=197, QB=198, QX=199, QY=200, QE=201, QL=202, QHI=203, QW=204, QH=205, QS=206, QC=207, QP=208, QOFF=186, QWX=187, QN2=196, QKEEP=195,
+          TT=245, TB=246, ROWK=247, TN=248)         # a textured surface; the backdrop's list is done with by then
+NPAR, NCAR = 13, 13                        # the last two: unused, rows of sky
+R1 = dict(VY=180, DV=188, CZ=192, CX=197, CY=202, ZC=208, XC=209, YC=210, LISTR=211, LISTL=223, LISTC=235, LISTT=244)
 
 
 def tables(colours):
@@ -33,11 +38,10 @@ def tables(colours):
     put('RT', [0] * 16 + [min(32767, round(240 * 2048 / z)) if z < 256 else round(240 * 32768 / z) for z in range(16, 4096)])
     for b in (0, 1): put(f'ROWT{b}', [BUF[b] + (y >> 4) * 1024 + (y & 15) * 2 for y in range(H + 1)])
     put('TXO', [(x >> 3) * 32 + (x >> 2 & 1) for x in range(W + 1)])
-    put('TW', [x >> 2 for x in range(W + 1)])
     put('TML', [0xffff >> 4 * (x & 3) for x in range(W + 1)])
     put('TMR', [~(0xffff >> 4 * (x & 3)) for x in range(W + 1)])
-    put('PATA', [c * 0x101 for c in colours])            # pairs of colours, on even rows and on odd rows
-    put('PATB', [((c >> 4 | c << 4) & 255) * 0x101 for c in colours])
+    put('PATA', [c >> 16 if c > 255 else c * 0x101 for c in colours])            # pairs of colours, on even rows and on odd rows
+    put('PATB', [c if c > 255 else ((c >> 4 | c << 4) & 255) * 0x101 for c in colours])
     return '\n'.join(s)
 
 
@@ -240,11 +244,13 @@ r{p}b:
  ld pmc,#0x4418
  ld pm4,-
  ld a,[XL]
- add a,#TW
- ld y,(a)
+ shr
+ shr
+ ld y,a
  ld a,[XR]
- add a,#TW
- ld x,(a)
+ shr
+ shr
+ ld x,a
  ld a,#FILLEND+1
  sub a,x
  add a,y
@@ -372,7 +378,7 @@ def project(tag, x, y, z, fin):
 ''' + fin
 
 
-def names(): return '\n'.join(f'.equ {k}, {v}' for k, v in R0.items()) + f'\n.equ VTX, {VTX}\n.equ B1, 256\n' + '\n'.join(f'.equ {k}, {v}' for k, v in R1.items())
+def names(): return '\n'.join(f'.equ {k}, {v}' for k, v in R0.items()) + f'\n.equ LEVTAB, {LEVTAB}\n.equ VTX, {VTX}\n.equ B1, 256\n' + '\n'.join(f'.equ {k}, {v}' for k, v in R1.items())
 
 
 def program(colours):
@@ -427,9 +433,9 @@ wait:
 buf0:
  ld x,#{OVA}
  call overlay
-; ---- ground colour from row 64 down
+; ---- ground colour from row 48 down
  ld a,[PTR]
- add a,#64
+ add a,#48
  ld x,(a)
  ld pmc,x
  ld pmc,#0x818
@@ -440,7 +446,7 @@ buf0:
  ld a,[GND]
  add a,#PATB
  ld y,(a)
- ld a,#{7 * 1024 // 16}
+ ld a,#{8 * 1024 // 8}
  call ovfill
 ; ---- backdrop: 256 words of colour table, then one byte per word of picture
  ld a,[PTR]
@@ -458,7 +464,7 @@ buf0:
  ld a,[BGH]
  ld pmc,a
  ld -,pm0
- ld a,#{BGROWS}
+ ld a,[DD]                ; rows of sky that can be seen from here
  ld [CNT],a
  ld a,#128
  ld [C128],a
@@ -523,7 +529,12 @@ verts:
  ld (r4+!),#RUNL
  .endr
  ld (r4+!),#OUTL
- ld x,#{OVC}
+ ld r4,#LISTT
+ .rept 8
+ ld (r4+!),#TBLOCK
+ .endr
+ ld (r4+!),#TLAST
+ ld x,#{OVD}
  call overlay
  ld a,[NODEL]
  ld pmc,a
@@ -532,66 +543,24 @@ verts:
  ld -,pm0
  ld a,pm0
  ld [NVT],a
+ ld [QKEEP],a
  ld a,pm0
  ld [NP],a
  ld pmc,#{VTX}
  ld pmc,#0x818
  ld pm1,-
  bra vloop
- .iram
-vloop:
- ld x,pm0                 ; where this corner is in the table of all corners
- ld pmc,x
- ld a,[VHI]
- ld pmc,a
- ld -,pm2
- ld r4,#DV
- ld a,pm2
- sub a,[CAM]
- ld (r4+!),a
- ld a,pm2
- sub a,[CAM+1]
- ld (r4+!),a
- ld a,pm2
- sub a,[CAM+2]
- ld (r4+!),a
- ld r0,#MAT
-'''
-    for v in ('ZC', 'XC', 'YC'): s += f''' ld r4,#DV
- mld (r4+!),(r0+!)
- mpya (r4+!),(r0+!)
- mpya (r4+!),(r0+!)
- add a,p
- ld [{v}+B1],a
-'''
-    s += f'''
- ld a,[ZC+B1]
- cmp a,#{NEAR}
- bra.p vfar
- ld pm1,a
- ld pm1,a
- bra vput
-vfar:
-''' + project('v', 'XC+B1', 'YC+B1', 'ZC+B1', ' ld pm1,a\n ld x,(r7|1)\n ld pm1,x\n') + f'''
-vput:
- ld a,[ZC+B1]
- ld pm1,a
- ld a,[XC+B1]
- ld pm1,a
- ld a,[YC+B1]
- ld pm1,a
- ld pm1,a
- ld pm1,a
- ld pm1,a
- ld a,[NVT]
- sub a,#1
- ld [NVT],a
- and a,#0xffff
- bra.nz vloop
- bra vdone
- .rom
 vdone:
 ; ---- polygons, far ones first
+ ld x,#{OVC}
+ call overlay
+ ld a,[NODEL]             ; the list goes on after the corners
+ add a,#2
+ add a,[QKEEP]
+ ld pmc,a
+ ld a,[NODEH]
+ ld pmc,a
+ ld -,pm0
  ld a,[NP]
  add a,#1
  ld [NP],a
@@ -742,6 +711,9 @@ emit:
 ; ---- rows
  .iram
 spans:
+ ld a,[COLB]              ; first pixel 0: not a pattern but where in the texture to begin
+ and a,#0xf000
+ bra.z settex
  ld a,[COLA]
  ld (r3|0),a
  ld a,[COLB]
@@ -776,9 +748,427 @@ sp1:
  .endr
 FILLEND:
  ret
+; a surface with a texture that moves along with its first corner. Rows of 16 words follow each other, so no wrapping is needed.
+rowt:
+ ld a,[ROWK]
+ add a,#16
+ ld [ROWK],a
+ ld a,(r0+!)
+ or a,a
+ bra.p rta
+ ld a,#0
+rta:
+ ld [XL],a
+ cmp a,#256
+ bra.p rtout
+ ld a,(r4+!)
+ cmp a,#256
+ bra.n rtb
+ ld a,#256
+rtb:
+ ld [XR],a
+ sub a,[XL]
+ sub a,#1
+ bra.n rtskip
+ ld a,[XL]
+ add a,#TXO
+ ld x,(a)
+ ld a,x
+ add a,((r7|2))
+ ld pmc,a
+ ld pmc,#0x4418
+ ld pm4,-
+ ld a,[XL]
+ shr
+ shr
+ ld y,a
+ ld a,[ROWK]
+ add a,y
+ and a,#1023
+ add a,[TB]
+ ld pmc,a
+ ld pmc,#{TEXHI}
+ ld -,pm2
+ ld a,[XR]
+ shr
+ shr
+ ld x,a
+ ld a,x
+ sub a,y
+ sub a,#1
+ bra.n rtone
+ ld [TN],a
+ and a,#7
+ shl
+ ld [TT],a
+ ld a,#TBEND
+ sub a,[TT]
+ ld [TT],a
+ ld a,[TN]
+ shr
+ shr
+ shr
+ and a,#15
+ ld [TN],a
+ ld a,#LISTT+B1+8
+ sub a,[TN]
+ ld r5,a
+ ld a,[XL]
+ add a,#TML
+ ld a,(a)
+ ld x,pm2
+ and a,x
+ ld pm4,a
+ ld a,[TT]
+ ld pc,a
+TBLOCK:
+ .rept 8
+ ld x,pm2
+ ld pm4,x
+ .endr
+TBEND:
+ ld pc,(r5+!)
+TLAST:
+ ld a,#0xffff
+ bra rtlast
+rtone:
+ ld a,[XL]
+ add a,#TML
+ ld a,(a)
+rtlast:
+ ld y,a
+ ld a,[XR]
+ add a,#TMR
+ ld a,(a)
+ and a,y
+ ld x,pm2
+ and a,x
+ ld pm4,a
+ bra rowt
+rtout:
+ cmp a,#0x7000
+ bra.p nextpoly
+ ld -,(r4+!)
+rtskip:
+ ld -,((r7|2))
+ bra rowt
  .rom
-; ---- the other cars, then tell the Genesis
+settex:                   ; COLA = where the texture is; its first pixel sits at the first corner
+ ld a,#0x4000
+ sub a,[VX]
+ ld [TT],a
+ and a,#3
+ add a,#TSHIFT
+ ld x,(a)
+ ld a,x
+ add a,[COLA]
+ ld [TB],a
+ ld a,[TT]
+ shr
+ shr
+ and a,#0x1fff
+ ld [TT],a
+ ld a,[MX]
+ cmp a,#{H}
+ bra.n st0
+ ld a,#{H}
+st0:
+ add a,#4
+ ld r0,a
+ ld (r0),#0x7000
+ ld a,[MN]
+ and a,#0xffff
+ bra.p st1
+ ld a,#0
+st1:
+ ld [TN],a
+ add a,#4
+ ld r0,a
+ ld r4,a
+ ld a,[TN]
+ add a,[PTR]
+ ld (r7|2),a
+ ld a,[TN]
+ sub a,[VY+B1]
+ sub a,#1
+ shl
+ shl
+ shl
+ shl
+ add a,[TT]
+ add a,[COLB]
+ ld [ROWK],a
+ bra rowt
+TSHIFT:
+ .dw 0,{TEXSTEP},{2 * TEXSTEP},{3 * TEXSTEP}
+; ---- end of a part: pictures of the scenery (trees, signs), then the next surfaces
 finish:
+ ld a,pm0
+ ld [QN],a
+ and a,#0xffff
+ bra.z allparts
+ ld a,pm0
+ ld [QOFF],a
+ ld a,#0
+ ld [NP],a
+ ld pmc,#{SCR}
+ ld pmc,#0x818
+ ld pm4,-
+qloop:
+ ld a,[QN]
+ and a,#0xffff
+ bra.z qdraw
+ sub a,#1
+ ld [QN],a
+ ld x,pm0                 ; its foot, already turned and projected
+ ld pmc,x
+ ld pmc,#0x818
+ ld -,pm1
+ ld a,pm0
+ ld [QB],a
+ ld a,pm1
+ ld [QX],a
+ ld a,pm1
+ ld [QY],a
+ ld a,pm1
+ cmp a,#176
+ bra.n qloop
+ ld x,a
+ ld y,#4096
+ ld a,p
+ and a,#0x1fff
+ cmp a,#512
+ bra.n qnear
+ ld a,#511
+qnear:
+ add a,#LEVTAB
+ ld x,(a)
+ ld a,x
+ add a,[QB]
+ ld r0,#QL
+ .rept 6
+ ld x,(a)
+ ld (r0+!),x
+ add a,#1
+ .endr
+ ld a,[QX]
+ sub a,[QS]
+ ld [QX],a
+ ld a,[QY]
+ sub a,[QC]
+ ld [QY],a
+ bra.p qtop               ; above the picture: skip rows
+ add a,[QH]
+ ld [QH],a
+ sub a,#1
+ bra.n qloop
+ ld a,#0
+ sub a,[QY]
+ ld x,a
+ ld y,#128
+ ld a,p
+ shl
+ shl
+ shl
+ shl
+ shl
+ shl
+ shl
+ shl
+ ld [QS],a
+ ld a,[QW]
+ ld x,a
+ ld y,#128
+ ld a,p
+ shl
+ shl
+ shl
+ shl
+ shl
+ shl
+ shl
+ ld x,a
+ ld a,[QS]
+ ld y,a
+ ld a,p
+ add a,[QL]
+ ld [QL],a
+ ld a,#0
+ ld [QY],a
+qtop:
+ ld a,#{H}
+ sub a,[QY]
+ sub a,#1
+ bra.n qloop
+ add a,#1
+ ld [QC],a
+ sub a,[QH]
+ bra.p qrows
+ ld a,[QC]
+ ld [QH],a
+qrows:
+ ld a,[QX]                ; first word and pixel within it
+ and a,#3
+ ld [QS],a
+ ld a,[QX]
+ sub a,[QS]
+ shr
+ shr
+ ld [QWX],a
+ cmp a,#64
+ bra.p qloop
+ add a,[QW]
+ sub a,#1
+ bra.n qloop
+ ld a,#0
+ ld [QP],a
+ ld [QC],a
+ ld a,[QWX]
+ and a,#0xffff
+ bra.p qin
+ neg
+ ld [QC],a                ; words that lie left of the picture
+ add a,[QL]
+ ld [QL],a
+ ld a,[QS]
+ and a,#0xffff
+ bra.z qin
+ ld a,#1
+ ld [QP],a
+ ld a,[QL]
+ sub a,#1
+ ld [QL],a
+qin:
+ ld a,[QL]
+ ld pm4,a
+ ld a,[QHI]
+ ld pm4,a
+ ld a,[QW]
+ ld pm4,a
+ ld a,[QH]
+ ld pm4,a
+ ld a,[PTR]
+ add a,[QY]
+ ld pm4,a
+ ld a,[QWX]
+ add a,[QC]
+ ld [QX],a                ; first word on the screen
+ and a,#1
+ ld [QB],a
+ ld a,[QX]
+ sub a,[QB]
+ shl
+ shl
+ shl
+ shl
+ add a,[QB]
+ ld pm4,a
+ ld a,[QP]
+ ld pm4,a
+ ld a,[QWX]               ; how many words
+ add a,[QW]
+ ld [QE],a
+ sub a,#64
+ bra.n qright
+ ld a,#64
+ ld [QE],a
+qright:
+ ld a,[QE]
+ sub a,[QX]
+ ld [QN2],a
+ and a,#7
+ ld x,a
+ ld a,[QS]
+ and a,#0xffff
+ bra.z qstraight
+ ld y,#0x7000             ; 7/8 x 8 = 7 words of program for each
+ ld a,x
+ shl
+ shl
+ shl
+ ld x,a
+ ld a,p
+ ld [QB],a
+ ld a,#CARSHEND
+ sub a,[QB]
+ ld pm4,a
+ ld a,#CARSH
+ ld pm4,a
+ ld a,[QE]
+ sub a,#64
+ bra.p qnoend
+ ld a,#CARFLUSH
+ ld pm4,a
+ bra qlist
+qnoend:
+ ld a,#CARNEXT
+ ld pm4,a
+ bra qlist
+qstraight:
+ ld a,x
+ shl
+ ld [QB],a
+ ld a,#CARSTEND
+ sub a,[QB]
+ ld pm4,a
+ ld a,#CARST
+ ld pm4,a
+ ld a,#CARNEXT
+ ld pm4,a
+qlist:
+ ld a,[QN2]
+ shr
+ shr
+ shr
+ and a,#15
+ ld [QB],a
+ ld a,#LISTC+8
+ sub a,[QB]
+ ld pm4,a
+ ld a,[QS]
+ add a,#QSHIFTS
+ ld x,(a)
+ ld pm4,x
+ add a,#4
+ ld x,(a)
+ ld pm4,x
+ ld a,[NP]
+ add a,#1
+ ld [NP],a
+ bra qloop
+QSHIFTS:
+ .dw 0x8000,0x0800,0x0080,0x0008,0xffff,0x0fff,0x00ff,0x000f
+qdraw:
+ ld a,[NP]
+ and a,#0xffff
+ bra.z qnext
+ ld x,#{OVB}
+ call overlay
+ ld pmc,#{SCR}
+ ld pmc,#0x818
+ ld -,pm2
+ ld a,[QOFF]
+ ld [QKEEP],a
+ call cars
+ ld x,#{OVC}
+ call overlay
+ bra qnext2
+qnext:
+ ld a,[QOFF]
+ ld [QKEEP],a
+qnext2:
+ ld a,[NODEL]
+ add a,[QKEEP]
+ ld pmc,a
+ ld a,[NODEH]
+ ld pmc,a
+ ld -,pm0
+ ld a,pm0
+ add a,#1
+ ld [NP],a
+ bra nextpoly
+; ---- the other cars, then tell the Genesis
+allparts:
  ld pmc,#{SPR}
  ld pmc,#0x818
  ld -,pm2
@@ -832,13 +1222,13 @@ def backdrop_code():
     head = ' ld a,((r3|3))\n ld pmc,a\n ld pmc,#0x4018\n ld pm4,-\n ld r0,#LIST\n'
     sf = ' ld x,pm0\n ld r4,x\n ld r5,p\n'; sL, sH = sf + ' ld x,(r4)\n ld pm4,x\n', ' ld x,(r5)\n ld pm4,x\n'
     loop = lambda n: f' sub a,#1\n ld [CNT],a\n and a,#0xffff\n bra.nz {n}\n'
-    return ('ovfill:\n' + ' ld pm4,x\n ld pm4,x\n ld pm4,y\n ld pm4,y\n' * 4 + loop('ovfill') + ' ret\novtable:\n' + ' ld x,pm0\n ld (r4+!),x\n' * 8 + loop('ovtable') + ' ret\n'
+    return ('ovfill:\n' + ' ld pm4,x\n ld pm4,x\n ld pm4,y\n ld pm4,y\n' * 2 + loop('ovfill') + ' ret\novtable:\n' + ' ld x,pm0\n ld (r4+!),x\n' * 8 + loop('ovtable') + ' ret\n'
             + 'SHEVEN:\n' + head + fetch + ' ld x,(r4)\n ld a,p\n ld (r3|1),al\n'
             + 'SHH:\n' + Hi + 'SHL:\n' + L + (Hi + L) * 3 + ' ld pc,(r0+!)\n'
             + 'SHODD:\n' + head + fetch + ' ld x,(r5)\n ld a,p\n ld (r3|2),al\n bra SHL\n'
             + 'STEVEN:\n' + head + ' ld y,(r1)\nSTL:\n' + sL + 'STH:\n' + sH + (sL + sH) * 3 + ' ld pc,(r0+!)\n'
             + 'STODD:\n' + head + ' ld y,(r1)\n' + sf + ' bra STH\n'
-            + 'STTAIL:\n' + sL + ' bra NEXT4\nSHTAIL:\n' + Hi + ' bra NEXT4\nNEXT5:\n ld -,pm0\nNEXT4:\n' + ' ld -,pm0\n' * 4
+            + 'STTAIL:\n' + sL + ' bra NEXT4\nSHTAIL:\n' + Hi + ' bra NEXT4\nNEXT5:\nNEXT4:\n' + f' ld a,[BGL]\n add a,#{SKYSTEP}\n ld [BGL],a\n ld pmc,a\n ld a,[BGH]\n ld pmc,a\n ld -,pm0\n'
             + ' ld a,[CNT]\n' + loop('again') + ' bra verts\nagain:\n ld a,[ROWGO]\n ld pc,a\n')
 
 
@@ -859,9 +1249,9 @@ cars:
  ld y,a
  ld r4,#LISTC
  ld a,[SROUND]
+ .rept 8
  ld (r4+!),a
- ld (r4+!),a
- ld (r4+!),a
+ .endr
  ld a,[SEXIT]
  ld (r4+!),a
 carrow:
@@ -928,6 +1318,62 @@ CARNEXT:
 '''
 
 
+def corner_code():
+    s = '''
+vloop:
+ ld x,pm0                 ; where this corner is in the table of all corners
+ ld pmc,x
+ ld a,[VHI]
+ ld pmc,a
+ ld -,pm2
+ ld r4,#DV
+ ld a,pm2
+ sub a,[CAM]
+ ld (r4+!),a
+ ld a,pm2
+ sub a,[CAM+1]
+ ld (r4+!),a
+ ld a,pm2
+ sub a,[CAM+2]
+ ld (r4+!),a
+ ld r0,#MAT
+'''
+    for v in ('ZC', 'XC', 'YC'): s += f''' ld r4,#DV
+ mld (r4+!),(r0+!)
+ mpya (r4+!),(r0+!)
+ mpya (r4+!),(r0+!)
+ add a,p
+ ld [{v}+B1],a
+'''
+    s += f'''
+ ld a,[ZC+B1]
+ cmp a,#{NEAR}
+ bra.p vfar
+ ld pm1,a
+ ld pm1,a
+ bra vput
+vfar:
+''' + project('v', 'XC+B1', 'YC+B1', 'ZC+B1', ' ld pm1,a\n ld x,(r7|1)\n ld pm1,x\n') + f'''
+vput:
+ ld a,[ZC+B1]
+ ld pm1,a
+ ld a,[XC+B1]
+ ld pm1,a
+ ld a,[YC+B1]
+ ld pm1,a
+ ld pm1,a
+ ld pm1,a
+ ld pm1,a
+ ld a,[NVT]
+ sub a,#1
+ ld [NVT],a
+ and a,#0xffff
+ bra.nz vloop
+ bra vdone
+'''
+    return s
+
+
 def track_code(): return edge('R') + edge('L')
 
 
@@ -936,16 +1382,16 @@ def build():
     # the pieces know each other's addresses: the loads always start at 0, so their labels can be found first
     import re
     labels = lambda t: {m: 0 for m in re.findall(r'^(\w+):', t, re.M)}
-    main, A, B, C = program(colours), backdrop_code(), car_code(), track_code(); base = names() + '\n .org 0\n'
-    far = dict(verts=0x7000, RC=0x7000, RT=0x7000, ADDEND=0x7000, STENDR=0x300, STENDL=0x300)      # not known yet, but of the same length
+    main, A, B, C, D = program(colours), backdrop_code(), car_code(), track_code(), corner_code(); base = names() + '\n .org 0\n'
+    far = dict(vdone=0x7000, verts=0x7000, RC=0x7000, RT=0x7000, ADDEND=0x7000, STENDR=0x300, STENDL=0x300)      # not known yet, but of the same length
     pick = lambda t: {k: v for k, v in assemble(base + t, syms=far)[1].items() if k in re.findall(r'^(\w+):', t, re.M)}
-    mem, syms = assemble(f' .iram\n .org {OVER}\n .rom\n' + main, syms=pick(A) | pick(B) | pick(C))
-    ma, mb, mc = (assemble(base + t, syms={k: syms[k] for k in far})[0] for t in (A, B, C))
+    mem, syms = assemble(f' .iram\n .org {OVER}\n .rom\n' + main, syms=pick(A) | pick(B) | pick(C) | pick(D))
+    ma, mb, mc, md = (assemble(base + t, syms={k: syms[k] for k in far})[0] for t in (A, B, C, D))
     size = lambda m: max(i for i in range(0x400) if m[i] is not None) + 1
     used = max(i for i, v in enumerate(mem) if v is not None) + 1; top = size(mem)
-    assert max(map(size, (ma, mb, mc))) <= OVER and top <= ISIZE and used <= OVA, (size(ma), size(mb), size(mc), OVER, top, ISIZE, hex(used))
+    assert max(map(size, (ma, mb, mc, md))) <= OVER and top <= ISIZE and used <= OVD, (size(md), size(ma), size(mb), size(mc), OVER, top, ISIZE, hex(used))
     w = lambda m, a, b: [v or 0 for v in m[a:b]]
-    rom = w(mem, 0x400, used) + [0] * (OVA - used) + w(ma, 0, OVER) + w(mc, 0, OVER) + w(mb, 0, OVER) + w(mem, 0, ISIZE)
+    rom = w(mem, 0x400, used) + [0] * (OVD - used) + w(md, 0, OVER) + w(ma, 0, OVER) + w(mc, 0, OVER) + w(mb, 0, OVER) + w(mem, 0, ISIZE)
     syms['_sizes'] = (size(ma), size(mc), size(mb), top); syms['_used'] = used
     return np.array(rom, '>u2').tobytes(), syms
 

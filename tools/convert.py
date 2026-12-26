@@ -1,9 +1,10 @@
-"""32X assets -> SVP cartridge data: 16-colour backdrops, flat polygons per place, car sprites, driving data."""
+"""32X assets -> SVP cartridge data: the sky, surfaces and pictures per place, car sprites, driving data."""
 import hashlib, pickle, re, struct, sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from assets32x import *; from scene import *; from pack import pack_picture; from shelf import Shelf; from PIL import Image
+from scenery import *; from scenery_data import load_faces; import places
 OUT = Path(__file__).resolve().parent.parent / 'build'
 BGROWS, BGPX = 68, 296
 ASPHALT, GROUND = np.array([109., 109, 109]), 95
@@ -38,6 +39,7 @@ def tiles(im):
 
 
 def main():
+    import time; t0 = time.time(); tick = lambda s: print('  %5.1f s %s' % (time.time() - t0, s), flush=True)
     p = load(); fp = flat_polys(p); OUT.mkdir(exist_ok=True)
     bgs = [backdrop(np.asarray(p.back[n])) for n in range(128)]
     # ---- palette: fixed greys, whites and grass, the rest from the scenery itself
@@ -45,45 +47,46 @@ def main():
     fixed = [md(np.array(f, float)) for f in fixed]
     pal = md(kmeans(np.concatenate([b[::2, ::2].reshape(-1, 3) for b in bgs[::2]]), 16, fixed)); print('palette', pal.astype(int).tolist())
     shelf = Shelf()
-    here = Path(__file__).parent; key = hashlib.sha1(pal.tobytes() + b''.join(b.tobytes() for b in bgs) + b''.join((here / f).read_bytes() for f in ('pack.py', 'shelf.py', 'scene.py'))).hexdigest(); keep = OUT / 'packed.pkl'
+    here = Path(__file__).parent; key = hashlib.sha1(pal.tobytes() + b''.join(b.tobytes() for b in bgs) + b''.join((here / f).read_bytes() for f in ('shelf.py', 'scene.py'))).hexdigest(); keep = OUT / 'packed.pkl'
     old = pickle.loads(keep.read_bytes()) if keep.exists() else (None,)            # half a minute of work, only when something changed
     if old[0] == key: _, packed, shelf = old
     else:
-        with ProcessPoolExecutor(8) as ex: packed = list(ex.map(bg_job, [(b, pal) for b in bgs], chunksize=4)); shelf.fill(pal, ex)
+        with ProcessPoolExecutor(8) as ex: shelf.fill(pal, ex)
+        packed = None
         keep.write_bytes(pickle.dumps((key, packed, shelf)))
     swap = lambda b: np.frombuffer(b, np.uint8).reshape(-1, 2)[:, ::-1].tobytes()         # the chip takes the low byte of a word first
-    bgbin = b''.join(cb.astype('>u2').tobytes() + swap(ix.tobytes()) for cb, ix in packed)
-    # ---- polygons per place, in painting order, clockwise on screen, without what is too small to see
-    allv = {}; cols = {pair(p.pal[GROUND], pal): 0}; cache = {}; colour = lambda rgb, g: cache.setdefault((tuple(np.round(rgb).astype(int)), g == 1), pair(rgb, pal, g == 1))
-    nodebin, nodeoff, stat = bytearray(), [], []
-    for n in range(128):
-        C, M = cam(p, n); cams = [(C, M)] + [cam(p, n + (f < 0) * -1, f + (f < 0), lat) for f in (-.45, .45) for lat in (-100., 20.)]
-        L = []
-        for k in p.pvs[n]:
-            q = p.polys[k]; z = ((p.verts[list(q['v'][:q['n']])] - C) @ M[2]).mean() - (48 if q['layer'] == 3 else 0)
-            for pc, (V, rgb, g) in enumerate(fp[k]):
-                big, turn = 0, 0
-                for c_, m_ in cams:
-                    c = (V - c_) @ m_.T
-                    if c[:, 2].max() < NEAR: continue
-                    o = clip_near(c)
-                    if len(o) < 3: continue
-                    sx = W / 2 + o[:, 0] * FX / o[:, 2]; sy = HOR - o[:, 1] * FY / o[:, 2]; side = (sx * np.roll(sy, -1) - np.roll(sx, -1) * sy).sum(); sx = np.clip(sx, -300, W + 300); sy = np.clip(sy, -100, H + 100)
-                    if sx.max() < 0 or sx.min() > W or sy.max() < 0 or sy.min() > H: continue
-                    ar = (sx * np.roll(sy, -1) - np.roll(sx, -1) * sy).sum() / 2; big = max(big, min(abs(ar), np.ptp(sx) * np.ptp(sy)))
-                    if not turn or c_ is C: turn = 1 if side > 0 else -1
-                if big < (1.2 if g else 2.5): continue
-                L.append((g, z, pc, V if turn > 0 else V[::-1], colour(ASPHALT if g == 2 else rgb, g)))
-        L.sort(key=lambda t: (-t[0], -t[1], t[2]))
-        vs, body = {}, bytearray()
-        for g, z, pc, V, col in L:
-            V = [tuple(int(round(x)) for x in v) for v in V]; V += V[-1:] * (4 - len(V))
-            a, b_, c, d = (vs.setdefault(v, len(vs)) for v in V); k = cols.setdefault(col, len(cols)); assert max(a, b_, c, d) < 1024 and k < 64
-            body += struct.pack('>3H', a << 6 | d >> 4, b_ << 6 | (d & 15) << 2, c << 6 | k)
-        nodeoff.append(len(nodebin)); stat.append((len(vs), len(L)))
-        nodebin += struct.pack('>2H', len(vs), len(L)) + b''.join(struct.pack('>H', 3 * allv.setdefault(v, len(allv))) for v in vs) + body
-    corners = b''.join(struct.pack('>3h', *v) for v in allv); assert len(corners) <= 0x20000, len(corners)
-    st = np.array(stat); print('per place: corners mean %d max %d, polygons mean %d max %d' % (st[:, 0].mean(), st[:, 0].max(), st[:, 1].mean(), st[:, 1].max()))
+    tick('cars and palette')
+    # ---- the sky, all the way round and a screen more
+    world = load_faces(); yaw = np.arctan2(p.nodes[:, 3], p.nodes[:, 5]) % (2 * np.pi) * FX; sk = sky(world, yaw[70]); kept = OUT / 'sky.pkl'; tag = hashlib.sha1(sk.tobytes() + pal.tobytes()).hexdigest(); old = pickle.loads(kept.read_bytes()) if kept.exists() else (None,)
+    cb, ix = old[1] if old[0] == tag else pack_picture((np.hstack([sk, sk[:, :296]]), pal, 34)); kept.write_bytes(pickle.dumps((tag, (cb, ix)))); skybin = cb.astype('>u2').tobytes() + swap(ix.tobytes())
+    yaw = np.round(yaw * PANO / (2 * np.pi * FX) * 16).astype(int)
+    tick('sky')
+    # ---- what is drawn at each place, in painting order
+    (OUT / 'tex.bin').write_bytes(textures(world, pal)); scn = Scenery(world, p); special = scn.patterns(pal); cache = {}
+    def colour(rgb, g):
+        if rgb is None: return pair(p.pal[GROUND], pal)
+        if isinstance(rgb, str): return special[rgb]
+        rgb = np.clip(rgb, 0, 255); k = (tuple(np.round(rgb / 6).astype(int)), g == 1)
+        if k not in cache:
+            grey = np.ptp(rgb) < .16 * rgb.max(); use = pal.copy()
+            if grey: use[np.ptp(pal, 1) > 0] = 9e3; rgb = np.full(3, rgb @ LUM)      # no green or blue specks in concrete
+            cache[k] = pair(rgb, use, g == 1)
+        return cache[k]
+    with ProcessPoolExecutor(8) as ex: art = list(ex.map(art_job, [(a, pal) for a in scn.art]))
+    masks = [[(Image.fromarray(((i > 0) * 255).astype(np.uint8)), x, y) for i, x, y in a] for a in art]
+    tick('pictures')
+    import copy; q = copy.copy(p); del q.carpix, q.back      # what the helpers need
+    with ProcessPoolExecutor(8, initializer=places.start, initargs=(q, fp, scn.polys, scn.items, masks)) as ex: res = list(ex.map(places.place, range(128), chunksize=4))
+    tick('places')
+    nodebin, nodeoff, corners, cols = places.encode([r[0] for r in res], colour, ASPHALT); assert len(corners) <= 0x20000, len(corners)
+    # ---- the scenery pictures in the sizes that occur, after the cars; a table finds them
+    big = lambda a, l: l // 2 * 2 if a in (2, 4) else l          # tower and cliff figure: coarser steps, they are huge
+    used = {(a, big(a, min(LEVELS - 1, max(0, l + e)))) for _, u, *_ in res for a, l in u for e in (-1, 0, 1)}; first = len(shelf.table); size0 = len(shelf.data); at = {}
+    for a, l in sorted(used): at[a, l] = len(shelf.table); shelf.add(*art[a][l])
+    never = [a for a in range(len(art)) if not any(k[0] == a for k in at)]; print('pictures never seen:', never); at.update({(a, 0): next(iter(at.values())) for a in never})
+    pictab = [shelf.table[at[min((k for k in at if k[0] == a), key=lambda k: abs(k[1] - (l - PAD)))]] for a in range(len(art)) for l in range(LEVELS + 2 * PAD)]; del shelf.table[first:]
+    levels = [6 * min(LEVELS - 1, max(0, round(math.log(max(1, z * 8 + 4) / ZNEAR) / math.log(STEP)))) for z in range(512)]
+    (OUT / 'pictab.txt').write_text(repr((levels, pictab))); print('scenery pictures: %d KB' % ((len(shelf.data) - size0) // 1024), {a: sum(-(-art[a][l][0].shape[1] // 4) * 2 * art[a][l][0].shape[0] for b, l in used if b == a) // 1024 for a in range(len(art))})
     # ---- your car: seven views as sprites of 88 x 88
     fr, dx = [], []
     for i in range(2, 9):
@@ -139,13 +142,13 @@ def main():
         i = p.num['SPARK_FRAME'] + f; im = p.carpix(i); im = im[:16, 2:34]; im = np.pad(im, ((0, 16 - im.shape[0]), (0, 32 - im.shape[1]))); c = (((p.pal[im][:, :, None] - cpal[None, None]) * SC) ** 2).sum(-1).argmin(-1) + 1; sparks += tiles(np.where(im, c, 0))
     (OUT / 'extra.bin').write_bytes(bytes(extra) + sparks); dots = [(int(round(a)) - 1, int(round(b)) - 1) for a, b in zip(mx, my)]
     N = p.nodes.astype('>i2').tobytes()
-    (OUT / 'backdrops.bin').write_bytes(bgbin); (OUT / 'nodes.bin').write_bytes(bytes(nodebin)); (OUT / 'corners.bin').write_bytes(corners); (OUT / 'shelf.bin').write_bytes(bytes(shelf.data)); (OUT / 'cars.bin').write_bytes(cars); (OUT / 'font.bin').write_bytes(bytes(fb)); (OUT / 'track.bin').write_bytes(N)
+    (OUT / 'sky.bin').write_bytes(skybin); (OUT / 'nodes.bin').write_bytes(nodebin); (OUT / 'corners.bin').write_bytes(corners); (OUT / 'shelf.bin').write_bytes(bytes(shelf.data)); (OUT / 'cars.bin').write_bytes(cars); (OUT / 'font.bin').write_bytes(bytes(fb)); (OUT / 'track.bin').write_bytes(N)
     np.save(OUT / 'pal.npy', pal); (OUT / 'colours.txt').write_text(' '.join(map(str, cols))); print(len(cols), 'colour pairs for the track')
     arr = lambda n, v: f'static const unsigned short {n}[] = {{' + ','.join(map(str, v)) + '};\n'
     hud = [0, 0x0EEE, 0x0000, 0x00EE, 0x000E, 0x00E0, 0x0666] + [0] * 9; hud2 = [0, 0x02CE, 0x0000, 0, 0, 0, 0x0666] + [0] * 9
     (OUT / 'assets.h').write_text(arr('PALETTE', [mdword(c) for c in pal] + hud + [0] + [mdword(c) for c in cpal] + hud2) + 'static const unsigned long NODE_OFF[] = {' + ','.join(map(str, nodeoff)) + '};\n'
-        + 'static const signed char CAR_DX[] = {' + ','.join(map(str, dx)) + '};\n' + f'#define BG_BYTES {512 + BGROWS * BGPX // 4}\n' + shelf.header() + 'static const unsigned char MAP_DOT[128][2] = {' + ','.join('{%d,%d}' % d for d in dots) + '};\n' + f'#define CAR_VIEWS {len(fr)}\n#define CAR_BYTES {len(cars) // len(fr)}\n#define FONT_CHARS {len(font)}\n#define GROUND_COL 0\n')
-    print('KB: backdrops %d, polygons %d, corners %d, your car %d, other pictures %d' % tuple(len(x) // 1024 for x in (bgbin, nodebin, corners, cars, shelf.data)))
+        + 'static const signed char CAR_DX[] = {' + ','.join(map(str, dx)) + '};\n' + f'static const unsigned char SKY_SEEN[128] = {{' + ','.join(str(r[2]) for r in res) + '};\n' + f'#define SKY_W {PANO}\n#define SKY_ROWS {PROWS}\n#define SKY_HOR {PHOR}\nstatic const short SKY_YAW[] = {{' + ','.join(map(str, yaw)) + '};\n' + shelf.header() + 'static const unsigned char MAP_DOT[128][2] = {' + ','.join('{%d,%d}' % d for d in dots) + '};\n' + f'#define CAR_VIEWS {len(fr)}\n#define CAR_BYTES {len(cars) // len(fr)}\n#define FONT_CHARS {len(font)}\n#define GROUND_COL 0\n')
+    print('KB: sky %d, polygons %d, corners %d, your car %d, other pictures %d' % tuple(len(x) // 1024 for x in (skybin, nodebin, corners, cars, shelf.data)))
 
 
 if __name__ == '__main__': main()

@@ -10,6 +10,10 @@ music and voices come from your own `daytona.zip` when you build. Please do not 
 This is an unofficial, non-commercial fan project. It is not made, approved or supported by Sega. *Daytona USA*, *Virtua Racing*,
 *Genesis* and *Sega* are trademarks of their owner and are used here only to say what the software reads and runs on.
 
+> **This is the `smooth-background` branch, an experiment.** The main version is on `main`. Here the background turns smoothly with
+> the car instead of changing at each of 128 places. In return it shows less detail: banner lettering appears only close up, the
+> grandstand is simpler, and small gaps of sky show through the scenery in a few spots.
+
 ## What is in the race
 
 Rolling start, checkpoints with time extension, lap times, position, track map, 19 opponents, wall crashes with a roll, cones to knock
@@ -23,6 +27,7 @@ You need:
 
 - [speedway-32x](https://github.com/rfritch/speedway-32x), **already built** from your own `daytona.zip`, in a folder next to this one.
   This project reads the converted graphics and sound from there
+- The same `daytona.zip` again, for the scenery: in the `speedway-32x` folder, or its path in the environment variable `DAYTONA_ZIP`
 - Python 3 with `numpy`, `Pillow` and `numba`
 - `m68k-elf-gcc` on the PATH, or its folder in the environment variable `GCC_BIN`
 
@@ -54,8 +59,10 @@ The game starts with the demo driver; steering, gas or brake takes the wheel.
 
 ## How it works
 
-- **Scenery:** far away it is a ready-made picture for each of 128 places, moved sideways. Road, walls, signs and lines are flat
-  polygons which the SVP turns, cuts and fills, 256 x 176 pixels in 16 colours.
+- **Background:** a sky picture that goes all the way round and turns with the car. In front of it the SVP turns, cuts and fills
+  polygons, 256 x 176 pixels in 16 colours: road, walls, signs and lines are flat; cliffs, crowd and forest have a texture.
+- **Trees and signs:** pictures prepared in 42 sizes, placed by the SVP from the same corners as the polygons.
+- **What is drawn where:** `places.py` works out beforehand, for each of 128 places, what can be seen and in which order.
 - **Cars:** opponents, cones and smoke are pictures the SVP pastes in, prepared in 13 sizes. Your own car is Genesis sprites.
 - **Copying:** the Genesis can copy about half a picture per screen refresh, while the screen is dark above and below the picture. So
   30 pictures per second is the most it can show at this size.
@@ -67,6 +74,7 @@ The game starts with the demo driver; steering, gas or brake takes the wheel.
 | `md/` | Genesis program: `main.c` loop, camera, copying; `race.h` rules and opponents; `hud.h` dashboard; `sound.h` notes to the Z80 |
 | `tools/dsp.py` | the SVP's program (`sspasm.py` is its assembler) |
 | `tools/sound.py` | recordings, engine note and the Z80's program (`z80.py` is its assembler) |
+| `tools/scenery_data.py`, `scenery.py`, `places.py` | the arcade's scenery: reading it, textures and pictures, lists per place |
 | `tools/convert.py`, `pack.py`, `shelf.py`, `scene.py` | scenery, track, pictures of cars, cones and smoke |
 
 ### Things that cost time to find out

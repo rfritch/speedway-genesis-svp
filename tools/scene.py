@@ -99,7 +99,7 @@ def flat_polys(p):
                 b = a & 1; mine.append((np.array([P(a / 14, b / 2), P((a + 1) / 14, b / 2), P((a + 1) / 14, (b + 1) / 2), P(a / 14, (b + 1) / 2)]), np.array([255., 255, 255]), 1))
         elif q['type'] == 3 and n == 4:                 # banner: coloured blocks
             u0, u1, v0, v1 = U.min(), U.max(), T.min(), T.max(); nu, nv = (8, 3) if q['mat'] > 3 else (8, 4)
-            mine.append((V, avg(opaque), g))
+            top = np.bincount(t[opaque].ravel(), minlength=256); main = p.pal[(top * (.25 + np.minimum(np.ptp(p.pal, 1) / 255, .55)) * (p.pal.max(1) > 90)).argmax()]; mine.append((V, main, g))
             for a in range(nu):
                 for b in range(nv):
                     ua, ub = u0 + (u1 - u0) * a / nu, u0 + (u1 - u0) * (a + 1) / nu

@@ -25,24 +25,26 @@ if '--assets' in sys.argv or not (B / 'sound.h').exists():
 svp, syms = dsp.build()
 OUTF = B / 'measure.md' if TEST else ROOT / 'output/speedway_svp.md'
 rom = bytearray(b'\xff' * 0x200000); rom[0x800:0x800 + len(svp)] = svp; assert 0x800 + len(svp) <= CODE, hex(len(svp))
-# Two things must start at a 128 KB border: the table of corners and the shelf of car pictures. The backdrops fill what is left between.
-at, lay = DATA, []
+# A table that the chip reads with 16-bit addresses must not cross a 128 KB border.
+at, lay, BANK = DATA, [], 0x20000
 read = lambda f: (B / (f + '.bin')).read_bytes()
-def put(name, f, k=16):
+def put(name, d, k=16, whole=False):
     global at
-    d = read(f); at = -(-at // k) * k
+    at = -(-at // k) * k
+    if whole and at // BANK != (at + len(d) - 1) // BANK: at = -(-at // BANK) * BANK
     assert at + len(d) <= len(rom), f'cartridge full: {(at + len(d) - len(rom)) // 1024} KB too much'
     rom[at:at + len(d)] = d; lay.append(f'#define {name} 0x{at:06X}UL'); at += len(d)
-for t in (('TRACK_ADDR', 'track'), ('FONT_ADDR', 'font'), ('EXTRA_ADDR', 'extra'), ('Z80_ADDR', 'z80'), ('CARS_ADDR', 'cars')): put(*t)
-assert at <= 0x20000, 'your car would cross a 128 KB border'      # DMA cannot
-put('CORNERS_ADDR', 'corners', 0x20000)
-bg = read('backdrops'); size = len(bg) // 128; bgs = [bg[i * size:(i + 1) * size] for i in range(128)]; bg_at = []
-def backdrops(end):
-    global at
-    while len(bg_at) < 128 and at + size <= end: rom[at:at + size] = bgs[len(bg_at)]; bg_at.append(at); at += size
-backdrops(0x40000); put('SHELF_ADDR', 'shelf', 0x20000); put('NODES_ADDR', 'nodes'); put('SOUND_ADDR', 'sound', 32); backdrops(len(rom))
-assert len(bg_at) == 128, f'cartridge full: no room for {128 - len(bg_at)} backdrops'
-lay.append('static const unsigned long BG_AT[128] = {' + ','.join(map(str, bg_at)) + '};')
+levels, pictab = eval((B / 'pictab.txt').read_text()); assert DATA == dsp.LEVTAB * 2
+put('PICTAB_ADDR', bytes(1024 + 12 * len(pictab)))
+for t in (('TRACK_ADDR', 'track'), ('FONT_ADDR', 'font'), ('EXTRA_ADDR', 'extra'), ('Z80_ADDR', 'z80')): put(t[0], read(t[1]))
+assert at <= BANK, hex(at)
+put('CORNERS_ADDR', read('corners'), BANK); put('CARS_ADDR', read('cars'), 16, True); put('TEX_ADDR', read('tex'), BANK); assert lay[-1].endswith('0x040000UL'), 'dsp.py expects the textures there'
+put('SKY_ADDR', read('sky'), 16, True)
+put('SHELF_ADDR', read('shelf'), BANK); nodes = read('nodes'); off = [int(x) for x in re.search(r'NODE_OFF\[\] = \{(.*?)\}', (B / 'assets.h').read_text())[1].split(',')] + [len(nodes)]; at_ = []
+for a, b in zip(off, off[1:]): put('NODE', nodes[a:b], 2, True); at_.append(lay.pop().split()[-1])
+lay.append('static const unsigned long NODE_AT[128] = {' + ','.join(at_) + '};'); put('SOUND_ADDR', read('sound'), 32)
+shelf = int(re.search(r'SHELF_ADDR 0x(\w+)UL', '\n'.join(lay))[1], 16) >> 1
+w = levels + [x & 0xffff for a, wd, h, fx, fy in pictab for x in (a + shelf, 0x800 | (a + shelf) >> 16, wd, h, fx, fy)]; rom[DATA:DATA + 2 * len(w)] = struct.pack(f'>{len(w)}H', *w)
 src = X32 / 'sh_src/hud.c'
 m = re.search(r'char_idx\(char c\)\s*\{(.*?)\n\}', src.read_text(), re.S)
 idx = [0] * 128

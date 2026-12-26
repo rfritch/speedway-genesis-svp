@@ -260,7 +260,7 @@ static void put_pic(int pic, int x, int y, int z, int buf) {
     *q++ = (uint16_t)at; *q++ = (uint16_t)(0x0800 | (at >> 16)); *q++ = (uint16_t)w; *q++ = (uint16_t)h;
     *q++ = (uint16_t)(row_words[buf] + y); *q++ = (uint16_t)((wx >> 1) * 32 + (wx & 1)); *q++ = (uint16_t)prime;
     *q++ = (uint16_t)(s ? SVP_CARSHEND - 7 * (n & 7) : SVP_CARSTEND - 2 * (n & 7));
-    *q++ = s ? SVP_CARSH : SVP_CARST; *q++ = end; *q++ = (uint16_t)((SVP_LISTC & 255) + 3 - (n >> 3));
+    *q++ = s ? SVP_CARSH : SVP_CARST; *q++ = end; *q++ = (uint16_t)((SVP_LISTC & 255) + 8 - (n >> 3));
     *q++ = (uint16_t)(0x8000U >> (4 * s)); *q = (uint16_t)(0xFFFFU >> (4 * s));
 }
 
@@ -336,8 +336,8 @@ static void sprite(uint16_t *b, int x, int y, int size, uint16_t tile, int next)
     b[0] = (uint16_t)(128 + y); b[1] = (uint16_t)(size << 8 | next); b[2] = tile; b[3] = (uint16_t)(128 + x);
 }
 
-/* Camera: a little above and behind the car, matched to the ready-made backdrops. Fills in the SVP's parameters. */
-static uint16_t param[23];
+/* Camera: a little above and behind the car, and which piece of the sky it sees. Fills in the SVP's parameters. */
+static uint16_t param[25];
 static void camera(int chase, int dv) {
     int32_t cam_s = (me.s >> 8) - (chase ? CAM_BACK : 0);
     if (cam_s < 0) cam_s += TRACK_LEN;
@@ -360,11 +360,15 @@ static void camera(int chase, int dv) {
     int eye = chase ? 38 : 22;
     cam_x = (int16_t)(ox + mul14(rx, cl) + mul14(ux, eye)); cam_y = (int16_t)(oy + mul14(ry, cl) + mul14(uy, eye)); cam_z = (int16_t)(oz + mul14(rz, cl) + mul14(uz, eye));
     int bg = (int)((cam_s + 128) >> 8) & 127;
-    const TrackNode *bn = &track_nodes[bg];
-    int32_t ts = ((int32_t)fx * bn->tz - (int32_t)fz * bn->tx) >> 14, tc = ((int32_t)fx * bn->tx + (int32_t)fz * bn->tz) >> 14;
-    int32_t pan = (((24L + ((cl * 6L) >> 6)) * 256 - (tc > 0 ? (ts * 61440L / tc) : 0)) * 13) >> 12;   /* x 4/5 */
-    if (pan < 0) pan = 0;
-    if (pan > 39) pan = 39;
+    int16_t ya = SKY_YAW[(cam_s >> 8) & 127], yb = SKY_YAW[((cam_s >> 8) + 1) & 127], turn = yb - ya;      /* 1/16 pixels */
+    if (turn > SKY_W * 8) turn -= SKY_W * 16;
+    if (turn < -SKY_W * 8) turn += SKY_W * 16;
+    int pan = ((ya + (int16_t)(m16(turn, (int16_t)f) >> 8) + 8) >> 4) - 128;
+    if (pan < 0) pan += SKY_W;
+    if (pan >= SKY_W) pan -= SKY_W;
+    int row = SKY_HOR - 60 - (int)((m[1] * 240) >> 14);         /* the horizon rises and sinks with the slope of the road */
+    if (row < 0) row = 0;
+    if (row > SKY_ROWS - 68) row = SKY_ROWS - 68;
     uint16_t *q = param;
     *q++ = (uint16_t)cam_x; *q++ = (uint16_t)cam_y; *q++ = (uint16_t)cam_z;
     for (int i = 0; i < 9; i++) {
@@ -373,13 +377,14 @@ static void camera(int chase, int dv) {
         if (i >= 3 && i < 6) v = (m[i] * 8) / 5;                /* wide pixels: x is 4/5 */
         *q++ = (uint16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
-    uint32_t na = (NODES_ADDR + NODE_OFF[bg]) >> 1, ta = BG_AT[bg] >> 1, ba = ta + 256 + (uint32_t)(pan >> 3);
+    uint32_t na = NODE_AT[bg] >> 1, ta = SKY_ADDR >> 1, ba = ta + 256 + (uint32_t)((uint16_t)row * 188 + (pan >> 3));
     q++;                                                        /* which of the two pictures: filled in at the handover */
     *q++ = (uint16_t)na; *q++ = (uint16_t)(0x0800 | (na >> 16));
     *q++ = (uint16_t)ta; *q++ = (uint16_t)(0x0800 | (ta >> 16));
     *q++ = (uint16_t)ba; *q++ = (uint16_t)(0x0800 | (ba >> 16));
     *q++ = (uint16_t)(pan & 3); *q++ = (uint16_t)(pan >> 2 & 1);
     *q++ = GROUND_COL; *q++ = (uint16_t)(0x0800 | (CORNERS_ADDR >> 17));
+    *q++ = 0; *q++ = SKY_SEEN[bg];
 }
 
 /* Hardware sprites: dots on the map, sparks, your car */
@@ -508,7 +513,7 @@ int main(void) {
         first = 0;
         MARK(5)
         param[12] = (uint16_t)buf;
-        for (int i = 0; i < 23; i++) PARAM[i] = param[i];
+        for (int i = 0; i < 25; i++) PARAM[i] = param[i];
         send_pics();
         DONE = 0; JOB = 1;
 #ifdef MEASURE
