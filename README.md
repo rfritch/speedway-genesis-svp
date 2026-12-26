@@ -1,5 +1,7 @@
 # Speedway for Genesis + SVP
 
+**Video breakdown:** [I Ported 1994 Arcade Daytona USA to a Stock Sega Genesis (30 FPS, No 32X)](https://www.youtube.com/watch?v=xlo16qxYvIg)
+
 A racing engine for the Sega Genesis / Mega Drive with the **SVP**, the extra chip Sega put into a single game, *Virtua Racing*
 (1994). Together with a converter it turns **your own copy** of the arcade game *Daytona USA* into an 8-lap, 20-car race at about
 30 pictures per second, with no 32X.
