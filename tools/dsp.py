@@ -11,6 +11,7 @@ from sspasm import assemble
 
 W, H, HOR, BGROWS, BGPAIRS = 256, 176, 60, 68, 37
 ISIZE, OVER = 0x3F0, 224                    # the last words of the internal memory belong to the boot program
+IRAM_BASE = 0x8000                          # PMC writes on Mega EverDrive Pro need bit 15 set
 IMAGE = 0x4C00                              # ROM: what stays in internal memory; OVA, OVC, OVB: the three loads for its start
 OVA, OVC, OVB = IMAGE - 3 * OVER, IMAGE - 2 * OVER, IMAGE - OVER
 JOB, DONE, SPR, PAR, VTX = 0xF000, 0xF001, 0xF010, 0x6000, 0x7000
@@ -386,7 +387,7 @@ init:
  ld pmc,#{IMAGE + OVER}
  ld pmc,#0x800
  ld -,pm0
- ld pmc,#{OVER}
+ ld pmc,#{IRAM_BASE + OVER}
  ld pmc,#0x81c
  ld pm4,-
  ld a,#{(ISIZE - OVER + 15) // 16}
@@ -800,7 +801,7 @@ overlay:                  ; load the start of the internal memory from ROM word 
  ld pmc,x
  ld pmc,#0x800
  ld -,pm0
- ld pmc,#0
+ ld pmc,#{IRAM_BASE}
  ld pmc,#0x81c
  ld pm4,-
  ld a,#{OVER // 16}
