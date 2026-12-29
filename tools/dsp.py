@@ -11,6 +11,7 @@ from sspasm import assemble
 
 W, H, HOR, BGROWS, SKYSTEP = 256, 176, 60, 68, 188     # words from one row of the sky to the next
 ISIZE, OVER = 0x3F0, 224                    # the last words of the internal memory belong to the boot program
+IRAM_BASE = 0x8000                          # PMC writes on Mega EverDrive Pro need bit 15 set
 IMAGE = 0x4C00                              # ROM: what stays in internal memory; OVA, OVC, OVB: the three loads for its start
 OVA, OVC, OVB, OVD = IMAGE - 3 * OVER, IMAGE - 2 * OVER, IMAGE - OVER, IMAGE - 4 * OVER
 TEXHI, TEXSTEP = 0x802, 1088               # textures: 64 x 64 pixels at 0x40000 in the cartridge, each four times, shifted by a pixel
@@ -392,7 +393,7 @@ init:
  ld pmc,#{IMAGE + OVER}
  ld pmc,#0x800
  ld -,pm0
- ld pmc,#{OVER}
+ ld pmc,#{IRAM_BASE + OVER}
  ld pmc,#0x81c
  ld pm4,-
  ld a,#{(ISIZE - OVER + 15) // 16}
@@ -1190,7 +1191,7 @@ overlay:                  ; load the start of the internal memory from ROM word 
  ld pmc,x
  ld pmc,#0x800
  ld -,pm0
- ld pmc,#0
+ ld pmc,#{IRAM_BASE}
  ld pmc,#0x81c
  ld pm4,-
  ld a,#{OVER // 16}
