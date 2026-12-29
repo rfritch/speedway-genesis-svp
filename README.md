@@ -39,7 +39,7 @@ sound. It has been built on Windows only.
 
 ## Play
 
-Works in PicoDrive (for instance as a RetroArch core) and [ares](https://ares-emu.net). **Never tried on a real console.**
+Works in PicoDrive (for instance as a RetroArch core) and [ares](https://ares-emu.net). **Runs on a real console:** [@KanonZombie](https://github.com/KanonZombie) ran it on a Sega Nomad with a Mega EverDrive Pro, and found and fixed the black screen it had there ([pull request 1](https://github.com/rfritch/speedway-genesis-svp/pull/1)).
 
 If the game runs in slow motion in RetroArch, above all over Remote Desktop, turn on *Threaded Video*.
 
@@ -76,6 +76,7 @@ The game starts with the demo driver; steering, gas or brake takes the wheel.
 - Sega's real start-up program wants "SV" at 0x1C8 of the header and the start address (word 0x0400) at 0x1CE. PicoDrive does not check.
 - Emulators switch the SVP on by the title "Virtua Racing" at 0x150 (exactly that for ares). PicoDrive also wants "OHMP" at 0x810.
 - SVP code in ROM runs four times slower than in the 1 KW internal memory. ares models this, PicoDrive does not.
+- Writes to the internal memory (mode 0x81C) need bit 15 set in the address (0x8000 up). Emulators ignore it; a Mega EverDrive Pro shows a black screen without it.
 - A new horizontal interrupt interval counts only from the interrupt after the next one.
 - The Z80 must not read the cartridge while the video chip copies: the 68000 sets a flag for it before every copy.
 

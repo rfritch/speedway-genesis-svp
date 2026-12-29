@@ -33,7 +33,7 @@ static void wext(int r, u16 d) {
         u16 a = (u16)PMW[r], m = PMW[r] >> 16;
         if ((m & 0x43ff) == 0x18) { if (m & 0x400) ow(&dram[a], d); else dram[a] = d; PMW[r] += inc(m); }
         else if ((m & 0xfbff) == 0x4018) { if (m & 0x400) ow(&dram[a], d); else dram[a] = d; PMW[r] += a & 1 ? 31 : 1; }
-        else if ((m & 0x47ff) == 0x1c) { iram[a & 0x3ff] = d; PMW[r] += inc(m); }
+        else if ((m & 0x47ff) == 0x1c) { if (!(a & 0x8000)) oops(); /* a Mega EverDrive Pro needs bit 15 */ iram[a & 0x3ff] = d; PMW[r] += inc(m); }
         else oops();
         PMC = PMW[r]; return;
     }
